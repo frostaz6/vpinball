@@ -86,6 +86,7 @@ android {
         }
         create("mobile") {
             dimension = "platform"
+            applicationIdSuffix = ".explorer"
             buildConfigField("boolean", "IS_QUEST", "false")
         }
     }

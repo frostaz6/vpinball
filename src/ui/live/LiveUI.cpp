@@ -383,6 +383,141 @@ void LiveUI::AddMousePosEvent(bool isTouch, float x, float y) const
    }
 }
 
+// Read-only Android exploration, using the existing editor camera convention.
+Matrix3D LiveUI::ExplorerView() const
+{
+   const float sy = sinf(m_explorerYaw), cy = cosf(m_explorerYaw);
+   const float st = sinf(m_explorerTilt), ct = cosf(m_explorerTilt);
+   const vec3 dir(sy * st, cy * st, -ct);
+   const vec3 up(-sy * ct, -cy * ct, -st);
+   return Matrix3D::MatrixLookAtRH(m_explorerTarget + dir * m_explorerDistance, m_explorerTarget, up);
+}
+
+void LiveUI::ResetMobileExplorer()
+{
+   const auto *table = m_player->m_ptable;
+   const ImVec2 size = ImGui::GetIO().DisplaySize;
+   const float aspect = max(0.1f, size.x / max(1.f, size.y));
+   m_explorerTarget = vec3(table->m_right * 0.5f, table->m_bottom * 0.5f, 0.f);
+   m_explorerYaw = 0.f;
+   m_explorerTilt = 0.25f;
+   m_explorerDistance = clamp(0.6f * max(table->m_bottom, table->m_right / aspect) / tanf(ANGTORAD(25.f)), 20.f, 30000.f);
+}
+
+void LiveUI::OpenMobileExplorer()
+{
+   if (!g_isAndroid || m_mobileExplorer || m_player->IsVR() || m_player->m_isLoading || !m_player->m_ptable)
+      return;
+   HideUI();
+   m_explorerFingers.clear();
+   m_gameplayTouch = false;
+   ResetMobileExplorer();
+   m_mobileExplorer = true;
+   m_renderer->DisableStaticPrePass(true);
+   m_player->SetPlayState(false);
+}
+
+void LiveUI::CloseMobileExplorer()
+{
+   if (!m_mobileExplorer)
+      return;
+   m_mobileExplorer = false;
+   m_explorerFingers.clear();
+   m_renderer->GetPrimaryView()->ClearViewProj();
+   m_renderer->DisableStaticPrePass(false);
+   m_renderer->InvalidateLayout();
+   m_player->SetPlayState(true);
+}
+
+void LiveUI::HandleExplorerTouch(const SDL_Event &e)
+{
+   const auto &f = e.tfinger;
+   if (SDL_GetTouchDeviceType(f.touchID) != SDL_TOUCH_DEVICE_DIRECT)
+      return;
+   float x = f.x, y = f.y;
+   switch (m_rotate)
+   {
+   case 1: x = f.y; y = 1.f - f.x; break;
+   case 2: x = 1.f - f.x; y = 1.f - f.y; break;
+   case 3: x = 1.f - f.y; y = f.x; break;
+   default: break;
+   }
+   auto it = std::find_if(m_explorerFingers.begin(), m_explorerFingers.end(), [&](const ExplorerFinger &finger) { return finger.device == f.touchID && finger.id == f.fingerID; });
+   const int toolbar = y < 0.10f ? (x < 0.5f ? 1 : 2) : 0;
+   if (e.type == SDL_EVENT_FINGER_DOWN)
+   {
+      if (it == m_explorerFingers.end())
+         m_explorerFingers.push_back({ f.touchID, f.fingerID, x, y, toolbar });
+      return;
+   }
+   if (it == m_explorerFingers.end())
+      return;
+   if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED)
+   {
+      const int action = e.type == SDL_EVENT_FINGER_UP && m_explorerFingers.size() == 1 && toolbar == it->toolbar ? toolbar : 0;
+      m_explorerFingers.erase(it);
+      if (action == 1) CloseMobileExplorer();
+      else if (action == 2) ResetMobileExplorer();
+      return;
+   }
+   if (e.type != SDL_EVENT_FINGER_MOTION)
+      return;
+   const float dx = x - it->x, dy = y - it->y;
+   if (it->toolbar != 0)
+   {
+      if (toolbar != it->toolbar) it->toolbar = -1;
+      it->x = x; it->y = y;
+      return;
+   }
+   if (m_explorerFingers.size() == 1)
+   {
+      m_explorerYaw = fmodf(m_explorerYaw - dx * 4.f, 2.f * M_PIf);
+      m_explorerTilt = clamp(m_explorerTilt + dy * 3.f, 0.01f, 1.52f);
+   }
+   else if (m_explorerFingers.size() == 2)
+   {
+      const auto &other = (&*it == &m_explorerFingers[0]) ? m_explorerFingers[1] : m_explorerFingers[0];
+      if (other.toolbar == 0)
+      {
+         const ImVec2 size = ImGui::GetIO().DisplaySize;
+         const float aspect = max(0.1f, size.x / max(1.f, size.y));
+         const float oldX = (it->x - other.x) * aspect, oldY = it->y - other.y;
+         const float newX = (x - other.x) * aspect, newY = y - other.y;
+         const float oldLen = sqrtf(oldX * oldX + oldY * oldY);
+         const float newLen = sqrtf(newX * newX + newY * newY);
+         Matrix3D inverse = ExplorerView();
+         inverse.Invert();
+         const float halfH = m_explorerDistance * tanf(ANGTORAD(25.f));
+         m_explorerTarget = m_explorerTarget - inverse.GetOrthoNormalRight() * (dx * aspect * halfH)
+                            + inverse.GetOrthoNormalUp() * (dy * halfH);
+         if (oldLen > 0.015f && newLen > 0.015f)
+            m_explorerDistance = clamp(m_explorerDistance * clamp(oldLen / newLen, 0.7f, 1.43f), 20.f, 30000.f);
+      }
+   }
+   it->x = x; it->y = y;
+}
+
+void LiveUI::RenderMobileExplorer()
+{
+   const ImVec2 size = ImGui::GetIO().DisplaySize;
+   if (size.x < 1.f || size.y < 1.f)
+      return;
+   const Matrix3D RH2LH = Matrix3D::MatrixScale(1.f, 1.f, -1.f);
+   const Matrix3D YAxis = Matrix3D::MatrixScale(1.f, -1.f, 1.f);
+   const Matrix3D proj = Matrix3D::MatrixPerspectiveFovRH(50.f, size.x / size.y, clamp(m_explorerDistance * 0.01f, 1.f, 100.f), 50000.f);
+   m_renderer->GetPrimaryView()->SetViewProj(RH2LH * ExplorerView() * YAxis, YAxis * proj);
+   auto *draw = ImGui::GetForegroundDrawList();
+   const float h = size.y * 0.10f;
+   draw->AddRectFilled(ImVec2(0.f, 0.f), ImVec2(size.x, h), IM_COL32(18, 22, 28, 225));
+   draw->AddLine(ImVec2(size.x * 0.5f, 0.f), ImVec2(size.x * 0.5f, h), IM_COL32(255, 255, 255, 80));
+   const auto label = [&](const char *s, float center) {
+      const ImVec2 t = ImGui::CalcTextSize(s);
+      draw->AddText(ImVec2(center - t.x * 0.5f, max(0.f, (h - t.y) * 0.5f)), IM_COL32_WHITE, s);
+   };
+   label("Exit explorer", size.x * 0.25f);
+   label("Reset view", size.x * 0.75f);
+}
+
 void LiveUI::HandleTrackpadFingers(const SDL_TouchFingerEvent &e)
 {
    if (SDL_GetTouchDeviceType(e.touchID) == SDL_TOUCH_DEVICE_DIRECT)
@@ -425,6 +560,18 @@ void LiveUI::HandleSDLEvent(SDL_Event &e)
    // The SDL backend is initialized on the main context only; the main context is also the one
    // input capture queries (ImGui::GetIO() outside of frame builds) are expected to land on
    ImGui::SetCurrentContext(m_mainContext);
+   if (m_mobileExplorer)
+   {
+      if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+         m_explorerFingers.clear();
+      if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_CANCELED)
+      {
+         HandleExplorerTouch(e);
+         return;
+      }
+      if (e.type == SDL_EVENT_PINCH_UPDATE || e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL)
+         return;
+   }
    if (e.type == SDL_EVENT_MOUSE_MOTION)
    {
       // Custom implementation of ImGui_ImplSDL3_ProcessEvent supporting screen rotation and event filtering
@@ -1056,6 +1203,13 @@ void LiveUI::RenderOverlayVR(const ModelViewProj &playfieldMVP)
 
 void LiveUI::BuildMainUI(const int width, const int height)
 {
+   if (m_mobileExplorer)
+   {
+      ImGui::PushFont(m_baseFont, m_baseFont->LegacySize);
+      RenderMobileExplorer();
+      ImGui::PopFont();
+      return;
+   }
    if (m_player->m_playMode != Player::PlayMode::CaptureAttract)
       UpdateTouchUI();
 
@@ -1404,6 +1558,7 @@ void LiveUI::OpenInGameUI(const string& page)
 
 void LiveUI::HideUI()
 {
+   CloseMobileExplorer();
    m_renderer->InvalidateLayout();
    if (m_inGameUI.IsOpened())
       m_inGameUI.Close();

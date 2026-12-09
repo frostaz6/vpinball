@@ -54,6 +54,10 @@ void HomePage::BuildPage()
    if (allowLiveEditor || !hasKeyboard)
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Misc. Actions"s));
 
+   if (g_isAndroid && !m_player->IsVR())
+      AddItem(std::make_unique<InGameUIItem>("Explore Table"s, "Drag to orbit; two fingers pan and zoom"s,
+         [this]() { m_player->m_liveUI->OpenMobileExplorer(); }));
+
    if (allowLiveEditor)
       AddItem(std::make_unique<InGameUIItem>("Live Editor"s, ""s,
          [this]()

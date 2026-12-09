@@ -54,7 +54,9 @@ public:
    void RenderOverlayVR(const class ModelViewProj &playfieldMVP);
 #endif
 
-   bool IsOpened() const { return IsEditorUIOpened() || IsInGameUIOpened(); }
+   void OpenMobileExplorer();
+   bool IsMobileExplorerOpened() const { return m_mobileExplorer; }
+   bool IsOpened() const { return IsEditorUIOpened() || IsInGameUIOpened() || m_mobileExplorer; }
    void HideUI();
 
    void OpenEditorUI() { m_editorUI.Open(); }
@@ -66,7 +68,7 @@ public:
    // default: the homepage in play sessions, the frontend home in frontend mode)
    void OpenInGameUI(const string &page = ""s);
    bool IsInGameUIOpened() const { return m_inGameUI.IsOpened(); }
-   bool IsGameplayInputSuspended() const { return m_inGameUI.IsGameplayInputSuspended(); }
+   bool IsGameplayInputSuspended() const { return m_mobileExplorer || m_inGameUI.IsGameplayInputSuspended(); }
 
    void ToggleFPS() { m_perfUI.NextPerfMode(); }
    bool IsShowingFPSDetails() const { return m_perfUI.GetPerfMode() != PerfUI::PerfMode::PM_DISABLED; }
@@ -207,6 +209,17 @@ private:
    RenderDevice* const m_rd;
    int m_rotate = 0;
    std::array<int, 11> m_lastUILayout {}; //!! REMOVE AGAIN Last logged UI orientation and its inputs (see NewFrame)
+   // Read-only touch camera, independent of the desktop editor.
+   bool m_mobileExplorer = false;
+   struct ExplorerFinger { SDL_TouchID device; SDL_FingerID id; float x, y; int toolbar; };
+   vector<ExplorerFinger> m_explorerFingers;
+   float m_explorerYaw = 0.f, m_explorerTilt = 0.25f, m_explorerDistance = 1.f;
+   vec3 m_explorerTarget { 0.f, 0.f, 0.f };
+   void ResetMobileExplorer();
+   void CloseMobileExplorer();
+   void HandleExplorerTouch(const SDL_Event &e);
+   void RenderMobileExplorer();
+   Matrix3D ExplorerView() const;
    void HandleTrackpadFingers(const SDL_TouchFingerEvent &e);
    float m_pendingPinchScale = 1.f;
    float m_pinchScale = 1.f;
