@@ -1,4 +1,4 @@
-name: VPX Mobile Explorer
+name: vpinball
 on:
   push:
     branches: [mobile-table-explorer]
@@ -25,7 +25,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bison libx11-dev libgl1-mesa-dev libglu1-mesa-dev
-          sdkmanager "platforms;android-37" "ndk;29.0.14206865"
+          # Match the already successful upstream Android runner; install only missing SDK components.
+          if [[ ! -d "$ANDROID_NDK_HOME" || ! -d "$ANDROID_HOME/platforms/android-37" ]]; then
+            sdkmanager "platforms;android-37" "ndk;29.0.14206865"
+          fi
       - name: Set version
         run: |
           REVISION=$(git rev-list ea558e7417f6f06fe567d34f0e33792a141b8e64..HEAD --count)
