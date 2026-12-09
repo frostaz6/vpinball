@@ -23,8 +23,15 @@ jobs:
           java-version: '17'
       - name: Install toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bison libx11-dev libgl1-mesa-dev libglu1-mesa-dev
+          sudo apt-get -o Acquire::Retries=3 update
+          # Some hosted runner images have no active Ubuntu archive, only Microsoft's repository.
+          if ! apt-cache show libx11-dev >/dev/null 2>&1 || ! apt-cache show libglu1-mesa-dev >/dev/null 2>&1 || ! apt-cache show libgl1-mesa-dev >/dev/null 2>&1; then
+            . /etc/os-release
+            echo "::warning::Ubuntu archive missing; restoring signed official archive for $VERSION_CODENAME"
+            printf 'Types: deb\nURIs: https://archive.ubuntu.com/ubuntu/\nSuites: %s %s-updates %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/vpx-ubuntu-fallback.sources
+            sudo apt-get -o Acquire::Retries=3 update
+          fi
+          sudo apt-get -o Acquire::Retries=3 install -y bison libx11-dev libgl1-mesa-dev libglu1-mesa-dev
           # Match the already successful upstream Android runner; install only missing SDK components.
           if [[ ! -d "$ANDROID_NDK_HOME" || ! -d "$ANDROID_HOME/platforms/android-37" ]]; then
             sdkmanager "platforms;android-37" "ndk;29.0.14206865"
