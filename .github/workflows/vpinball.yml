@@ -31,28 +31,74 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 update
           fi
           sudo apt-get -o Acquire::Retries=3 install -y bison libx11-dev libgl1-mesa-dev libglu1-mesa-dev
-      - name: Choose writable Android SDK location
+      - name: Discover preinstalled Android SDK and NDK
+        id: android
         run: |
-          # Do not depend on runner-specific preinstalled SDK paths.
+          NDK_VERSION=29.0.14206865
+          # Prefer the exact SDK layout used by the successful upstream Android job.
+          for SDK in /usr/local/lib/android/sdk "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/.android/sdk"; do
+            [[ -n "$SDK" && -d "$SDK" ]] || continue
+            echo "SDK candidate: $SDK"
+            ls "$SDK/platforms" "$SDK/ndk" 2>/dev/null || true
+            if [[ -f "$SDK/platforms/android-37/android.jar" && -f "$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+              echo "Using preinstalled API 37 and NDK $NDK_VERSION"
+              echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+              echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          # Preserve any preinstalled SDK that has at least the pinned NDK or API 37.
+          for SDK in /usr/local/lib/android/sdk "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/.android/sdk"; do
+            [[ -n "$SDK" && -w "$SDK" ]] || continue
+            if [[ -f "$SDK/platforms/android-37/android.jar" || -f "$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+              echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+              echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
           mkdir -p "$RUNNER_TEMP/android-sdk"
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
-      - name: Install Android command-line tools and SDK
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+      - name: Install SDK manager only if required
+        if: steps.android.outputs.ready != 'true'
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37 ndk;29.0.14206865'
+          packages: ''
           log-accepted-android-sdk-licenses: false
+      - name: Complete missing SDK components
+        if: steps.android.outputs.ready != 'true'
+        run: |
+          # Channel 3 includes preview packages, which the previous stable-only install omitted.
+          sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=3 > "$RUNNER_TEMP/sdk-packages.txt"
+          grep -E 'platforms;android-3[67]|ndk;29\.' "$RUNNER_TEMP/sdk-packages.txt" || true
+          if [[ ! -f "$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" ]]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" --channel=3 "ndk;29.0.14206865"
+          fi
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" --channel=3 "platforms;android-37" || true
+          fi
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
+            echo "::warning::API 37 unavailable; attempting experimental compilation with API 36 (target SDK is already 36)"
+            sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-36"
+            test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+            sed -i 's/compileSdk = 37/compileSdk = 36/' apps/android/app/build.gradle.kts
+            grep -F 'compileSdk = 36' apps/android/app/build.gradle.kts
+          fi
       - name: Validate Android SDK and NDK
         run: |
-          command -v sdkmanager
-          sdkmanager --version
-          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
+          API=$(sed -nE 's/^[[:space:]]*compileSdk = ([0-9]+).*/\1/p' apps/android/app/build.gradle.kts)
+          test -n "$API"
+          test -f "$ANDROID_HOME/platforms/android-$API/android.jar"
           NDK="$ANDROID_HOME/ndk/29.0.14206865"
           test -f "$NDK/build/cmake/android.toolchain.cmake"
           test -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "Verified compile SDK $API and NDK $NDK"
       - name: Set version
         run: |
           REVISION=$(git rev-list ea558e7417f6f06fe567d34f0e33792a141b8e64..HEAD --count)
