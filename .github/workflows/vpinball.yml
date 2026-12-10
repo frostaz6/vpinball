@@ -3,6 +3,9 @@ on:
   push:
     branches: [mobile-table-explorer]
   workflow_dispatch:
+concurrency:
+  group: vpx-mobile-explorer-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
