@@ -27,7 +27,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
 
 @Serializable
-data class ExplorerCloudConfig(val server: String, val username: String, val password: String, val folder: String)
+data class ExplorerCloudConfig(
+    val server: String,
+    val username: String,
+    val password: String,
+    val folder: String,
+    val userId: String = "",
+    val legacyDav: Boolean = false,
+)
 
 data class ExplorerCloudEntry(val name: String, val url: String, val directory: Boolean, val etag: String, val size: Long)
 
@@ -113,6 +120,74 @@ private fun cloudHttpError(code: Int, operation: String): String = when (code) {
     else -> "$operation failed (HTTP $code)."
 }
 
+private class CloudRequestException(val code: Int, message: String) : IOException(message)
+
+// Do not display raw response bodies, headers, credentials or server-provided URLs.
+private fun cloudResponseError(response: okhttp3.Response, operation: String): CloudRequestException {
+    val body = runCatching { response.peekBody(16384L).string() }.getOrDefault("")
+    val detail = when {
+        body.contains("No 'Authorization: Basic' header found", ignoreCase = true) ->
+            " The server reports that the Basic Authorization header is missing. The app sends it; check the reverse proxy and Apache/PHP authorization forwarding."
+        body.contains("Username or password was incorrect", ignoreCase = true) ||
+            body.contains("Invalid credentials", ignoreCase = true) ->
+            " Nextcloud rejected the supplied credential."
+        body.contains("Current user principal", ignoreCase = true) ->
+            " The authenticated account does not match the requested WebDAV user ID."
+        response.code == 401 && response.header("WWW-Authenticate")?.contains("Basic", ignoreCase = true) == true ->
+            " The server returned a Basic authentication challenge."
+        response.code == 401 && body.contains("<html", ignoreCase = true) ->
+            " The reply is an HTML authentication page rather than a WebDAV response; check the proxy access list."
+        else -> ""
+    }
+    return CloudRequestException(response.code, cloudHttpError(response.code, operation) + detail)
+}
+
+private fun cloudIdentity(config: ExplorerCloudConfig): String {
+    val base = config.server.trim().trimEnd('/').toHttpUrl()
+    require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null) {
+        "Enter a valid HTTPS Nextcloud server URL"
+    }
+    val url = base.newBuilder().addPathSegments("ocs/v2.php/cloud/user").addQueryParameter("format", "json").build()
+    val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    val req = Request.Builder().url(url)
+        .header("Authorization", Credentials.basic(config.username, config.password, Charsets.UTF_8))
+        .header("OCS-APIRequest", "true").header("Accept", "application/json")
+        .header("User-Agent", "VPX Explorer").get().build()
+    return http.newCall(req).execute().use { response ->
+        if (!response.isSuccessful) throw cloudResponseError(response, "Account authentication")
+        val ocs = JSONObject(response.body?.string() ?: throw IOException("Empty account response")).getJSONObject("ocs")
+        val meta = ocs.getJSONObject("meta")
+        if (meta.optString("status") != "ok" && meta.optInt("statuscode") !in listOf(100, 200)) {
+            throw IOException("Account authentication failed (OCS status ${meta.optInt("statuscode")}).")
+        }
+        ocs.getJSONObject("data").getString("id").also { require(it.isNotBlank()) { "Nextcloud returned an empty account ID" } }
+    }
+}
+
+data class ExplorerCloudConnection(val config: ExplorerCloudConfig, val client: ExplorerCloudClient, val entries: List<ExplorerCloudEntry>)
+
+fun connectExplorerCloud(config: ExplorerCloudConfig): ExplorerCloudConnection {
+    // loginName is for authentication; the OCS account ID is for the modern DAV path.
+    val userId = cloudIdentity(config)
+    val modern = config.copy(userId = userId, legacyDav = false)
+    val client = ExplorerCloudClient(modern)
+    try {
+        return ExplorerCloudConnection(modern, client, client.list(client.rootUrl()))
+    } catch (e: CloudRequestException) {
+        if (e.code !in listOf(401, 404, 405)) throw e
+        // Credentials already passed OCS. Try the documented legacy DAV endpoint
+        // once, on the same HTTPS origin, with the same credentials.
+        val legacy = modern.copy(legacyDav = true)
+        val fallback = ExplorerCloudClient(legacy)
+        try {
+            return ExplorerCloudConnection(legacy, fallback, fallback.list(fallback.rootUrl()))
+        } catch (second: CloudRequestException) {
+            throw IOException("Account authentication passed, but WebDAV failed. Modern: ${e.message} Legacy: ${second.message}")
+        }
+    }
+}
+
 class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
@@ -123,7 +198,9 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
             "Enter an HTTPS Nextcloud server URL without credentials or a query"
         }
         require(config.username.isNotBlank() && config.password.isNotBlank()) { "Username and app password required" }
-        val builder = base.newBuilder().addPathSegments("remote.php/dav/files").addPathSegment(config.username)
+        val builder = base.newBuilder()
+        if (config.legacyDav) builder.addPathSegments("remote.php/webdav")
+        else builder.addPathSegments("remote.php/dav/files").addPathSegment(config.userId.ifBlank { config.username })
         config.folder.trim('/').split('/').filter { it.isNotEmpty() }.forEach {
             require(it != "." && it != "..") { "Invalid folder path" }
             builder.addPathSegment(it)
@@ -144,7 +221,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
     private fun request(url: HttpUrl): Request.Builder {
         require(safe(url)) { "Folder is outside the selected Nextcloud library" }
         return Request.Builder().url(url).header("Authorization", Credentials.basic(config.username, config.password, Charsets.UTF_8))
-            .header("X-Requested-With", "XMLHttpRequest").header("User-Agent", "VPX Explorer")
+            .header("User-Agent", "VPX Explorer")
     }
 
     fun list(folder: String): List<ExplorerCloudEntry> {
@@ -152,7 +229,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
         val xml = """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/></d:prop></d:propfind>"""
         val req = request(url).header("Depth", "1").method("PROPFIND", xml.toRequestBody("application/xml".toMediaType())).build()
         return http.newCall(req).execute().use { response ->
-            if (response.code != 207) throw IOException(cloudHttpError(response.code, "Folder request"))
+            if (response.code != 207) throw cloudResponseError(response, "Folder request")
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
@@ -197,7 +274,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
         if (entry.size > 0 && entry.size > dir.usableSpace) throw IOException("Not enough space for table download")
         val req = request(entry.url.toHttpUrl()).get().build()
         http.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException(cloudHttpError(response.code, "Table download"))
+            if (!response.isSuccessful) throw cloudResponseError(response, "Table download")
             val body = response.body ?: throw IOException("Empty download")
             body.byteStream().use { input -> output.outputStream().use { stream -> input.copyTo(stream) } }
         }

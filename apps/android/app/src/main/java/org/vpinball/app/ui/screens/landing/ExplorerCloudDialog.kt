@@ -39,6 +39,7 @@ import org.vpinball.app.ExplorerCloudClient
 import org.vpinball.app.ExplorerCloudConfig
 import org.vpinball.app.ExplorerCloudEntry
 import org.vpinball.app.ExplorerCloudLogin
+import org.vpinball.app.connectExplorerCloud
 import org.vpinball.app.ExplorerCloudStore
 import org.vpinball.app.Table
 import org.vpinball.app.TableManager
@@ -63,12 +64,13 @@ fun ExplorerCloudDialog(store: ExplorerCloudStore, onDismiss: () -> Unit, onSour
     var loginJob by remember { mutableStateOf<Job?>(null) }
 
     suspend fun completeConnection(config: ExplorerCloudConfig) {
-        val connection = ExplorerCloudClient(config)
-        val result = withContext(Dispatchers.IO) { connection.list(connection.rootUrl()) }
-        withContext(Dispatchers.IO) { store.save(config) }
-        client = connection
-        entries = result
-        directories = listOf((config.folder.ifBlank { "Nextcloud Files" }) to connection.rootUrl())
+        status = "Checking Nextcloud account and WebDAV..."
+        val connected = withContext(Dispatchers.IO) {
+            connectExplorerCloud(config).also { store.save(it.config) }
+        }
+        client = connected.client
+        entries = connected.entries
+        directories = listOf((config.folder.ifBlank { "Nextcloud Files" }) to connected.client.rootUrl())
         configuring = false
         onSourceChanged(true)
     }
