@@ -94,7 +94,7 @@ fun LandingScreen(
     val downloadPrefs = remember { context.getSharedPreferences("explorer_download_discovery", android.content.Context.MODE_PRIVATE) }
     var downloadAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     var showDownloadPermission by remember {
-        mutableStateOf(!downloadAccess && !downloadPrefs.getBoolean("permission_explained", false))
+        mutableStateOf(!org.vpinball.app.ExplorerCloudStore(context).isEnabled() && !downloadAccess && !downloadPrefs.getBoolean("permission_explained", false))
     }
     val storageSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         downloadAccess = Environment.isExternalStorageManager()
@@ -121,6 +121,9 @@ fun LandingScreen(
     val status = remember { mutableStateOf("") }
 
     var showSettingsDialog by remember { mutableStateOf(false) }
+    val cloudStore = remember { org.vpinball.app.ExplorerCloudStore(context) }
+    var cloudEnabled by remember { mutableStateOf(cloudStore.isEnabled()) }
+    var showCloud by remember { mutableStateOf(cloudEnabled) }
 
     val tableGridSize by viewModel.tableGridSize.collectAsStateWithLifecycle()
     var showTableListModeMenu by remember { mutableStateOf(false) }
@@ -356,6 +359,9 @@ fun LandingScreen(
                 )
 
                 LandingTopBar(hazeState = hazeState, onSettings = { showSettingsDialog = true }) {
+                    TextButton(onClick = { showDownloadPermission = false; showCloud = true }) {
+                        Text(if (cloudEnabled) "Nextcloud ✓" else "Nextcloud")
+                    }
                     CircleIconButton(hazeState = hazeState, iconRes = R.drawable.img_sf_ellipsis, contentDescription = "View Options") {
                         showTableListModeMenu = true
                     }
@@ -383,14 +389,14 @@ fun LandingScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        if (!downloadAccess && !showDownloadPermission && !isFetchingTables && tables.isEmpty()) {
+        if (!cloudEnabled && !downloadAccess && !showDownloadPermission && !isFetchingTables && tables.isEmpty()) {
             TextButton(
                 onClick = { showDownloadPermission = true },
                 modifier = Modifier.align(Alignment.Center).padding(top = 180.dp),
             ) { Text("Scan Download folder") }
         }
 
-        if (showDownloadPermission) {
+        if (showDownloadPermission && !showCloud && !cloudEnabled) {
             AlertDialog(
                 title = { Text("Discover tables in Download") },
                 text = {
@@ -406,6 +412,23 @@ fun LandingScreen(
                         showDownloadPermission = false
                         downloadPrefs.edit().putBoolean("permission_explained", true).apply()
                     }
+                },
+            )
+        }
+
+        if (showCloud) {
+            ExplorerCloudDialog(
+                store = cloudStore,
+                onDismiss = { showCloud = false },
+                onSourceChanged = { enabled ->
+                    cloudEnabled = enabled
+                    showDownloadPermission = !enabled && !downloadAccess
+                    if (!enabled) viewModel.refreshTables()
+                },
+                onOpen = { table ->
+                    showCloud = false
+                    focusManager.clearFocus()
+                    VPinballManager.play(table)
                 },
             )
         }

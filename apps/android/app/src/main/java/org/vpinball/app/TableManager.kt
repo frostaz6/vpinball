@@ -58,7 +58,7 @@ class TableManager(private val context: Context) {
     // Never make Download itself the writable VPX library. Import newly discovered tables
     // into the private library and retain a persistent source-path ledger to avoid duplicates.
     private suspend fun discoverDownloads(onProgress: ((Int, String) -> Unit)?) {
-        if (!Environment.isExternalStorageManager() || requiresStaging) return
+        if (ExplorerCloudStore(context).isEnabled() || !Environment.isExternalStorageManager() || requiresStaging) return
         val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).canonicalFile
         if (!root.isDirectory) return
         val ledger = context.getSharedPreferences("explorer_download_discovery", Context.MODE_PRIVATE)
@@ -99,6 +99,38 @@ class TableManager(private val context: Context) {
             }
         }
         onProgress?.invoke(100, "Download scan complete")
+    }
+
+    // Cloud files are downloaded to a private temporary directory before using the normal importer.
+    suspend fun openCloudTable(config: ExplorerCloudConfig, entry: ExplorerCloudEntry): Table {
+        return withContext(Dispatchers.IO) {
+            refreshMutex.withLock {
+                loadPaths()
+                val ledger = context.getSharedPreferences("explorer_cloud_imports", Context.MODE_PRIVATE)
+                val id = config.server + "|" + config.username + "|" + entry.url
+                val cached = ledger.getString(id, null)
+                if (cached != null && entry.etag.isNotEmpty()) {
+                    val uuid = cached.substringBefore('|')
+                    val tag = cached.substringAfter('|', "")
+                    val existing = _tables.value.firstOrNull { it.uuid == uuid && fileOps.exists(buildPath(it.path)) }
+                    if (existing != null && tag == entry.etag) return@withLock existing
+                }
+                val temp = File(context.cacheDir, "cloud-" + UUID.randomUUID())
+                check(temp.mkdirs()) { "Could not create temporary download directory" }
+                try {
+                    val downloaded = ExplorerCloudClient(config).download(entry, temp)
+                    val imported = performImport(downloaded.absolutePath)
+                    check(imported.isNotEmpty()) { "No valid VPX table found in the download" }
+                    _tables.value = _tables.value + imported
+                    saveTables()
+                    ledger.edit().putString(id, imported.first().uuid + "|" + entry.etag).apply()
+                    withContext(Dispatchers.Main) { LandingScreenViewModel.triggerAddTables(imported) }
+                    imported.first()
+                } finally {
+                    temp.deleteRecursively()
+                }
+            }
+        }
     }
 
     suspend fun reloadTableImage(staleTable: Table): Table? {

@@ -1,0 +1,155 @@
+package org.vpinball.app
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.util.Xml
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.Credentials
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.xmlpull.v1.XmlPullParser
+
+@Serializable
+data class ExplorerCloudConfig(val server: String, val username: String, val password: String, val folder: String)
+
+data class ExplorerCloudEntry(val name: String, val url: String, val directory: Boolean, val etag: String, val size: Long)
+
+class ExplorerCloudStore(context: Context) {
+    private val prefs = context.getSharedPreferences("explorer_cloud", Context.MODE_PRIVATE)
+    private val alias = "vpx-explorer-nextcloud-v1"
+    fun isEnabled() = prefs.getBoolean("enabled", false)
+    fun disable() { prefs.edit().putBoolean("enabled", false).apply() }
+    fun forget() { prefs.edit().clear().apply() }
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+
+    fun save(config: ExplorerCloudConfig) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val bytes = cipher.doFinal(Json.encodeToString(ExplorerCloudConfig.serializer(), config).toByteArray(Charsets.UTF_8))
+        prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("config", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            .putBoolean("enabled", true).commit()
+    }
+
+    fun load(): ExplorerCloudConfig? = runCatching {
+        val iv = Base64.decode(prefs.getString("iv", null) ?: return null, Base64.NO_WRAP)
+        val bytes = Base64.decode(prefs.getString("config", null) ?: return null, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        Json.decodeFromString(ExplorerCloudConfig.serializer(), cipher.doFinal(bytes).toString(Charsets.UTF_8))
+    }.getOrNull()
+}
+
+class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
+    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    private val root: HttpUrl
+    init {
+        val base = config.server.trim().trimEnd('/').toHttpUrl()
+        require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null) {
+            "Enter an HTTPS Nextcloud server URL without credentials or a query"
+        }
+        require(config.username.isNotBlank() && config.password.isNotBlank()) { "Username and app password required" }
+        val builder = base.newBuilder().addPathSegments("remote.php/dav/files").addPathSegment(config.username)
+        config.folder.trim('/').split('/').filter { it.isNotEmpty() }.forEach {
+            require(it != "." && it != "..") { "Invalid folder path" }
+            builder.addPathSegment(it)
+        }
+        root = builder.addPathSegment("").build()
+    }
+
+    fun rootUrl(): String = root.toString()
+
+    private fun safe(url: HttpUrl): Boolean =
+        url.isHttps && url.host == root.host && url.port == root.port &&
+            url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null &&
+            url.encodedPath.startsWith(root.encodedPath)
+
+    private fun request(url: HttpUrl): Request.Builder {
+        require(safe(url)) { "Folder is outside the selected Nextcloud library" }
+        return Request.Builder().url(url).header("Authorization", Credentials.basic(config.username, config.password, Charsets.UTF_8))
+            .header("X-Requested-With", "XMLHttpRequest")
+    }
+
+    fun list(folder: String): List<ExplorerCloudEntry> {
+        val url = folder.toHttpUrl()
+        val xml = """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/></d:prop></d:propfind>"""
+        val req = request(url).header("Depth", "1").method("PROPFIND", xml.toRequestBody("application/xml".toMediaType())).build()
+        return http.newCall(req).execute().use { response ->
+            if (response.code != 207) throw IOException("Nextcloud folder request failed (HTTP ${response.code})")
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            parser.setInput(response.body?.byteStream() ?: throw IOException("Empty server response"), null)
+            val entries = mutableListOf<ExplorerCloudEntry>()
+            var href = ""
+            var etag = ""
+            var size = -1L
+            var directory = false
+            var inResponse = false
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.namespace == "DAV:") {
+                    when (parser.name) {
+                        "response" -> { inResponse = true; href = ""; etag = ""; size = -1; directory = false }
+                        "href" -> if (inResponse) href = parser.nextText()
+                        "getetag" -> if (inResponse) etag = parser.nextText()
+                        "getcontentlength" -> if (inResponse) size = parser.nextText().toLongOrNull() ?: -1
+                        "collection" -> if (inResponse) directory = true
+                    }
+                } else if (event == XmlPullParser.END_TAG && parser.namespace == "DAV:" && parser.name == "response") {
+                    inResponse = false
+                    val resolved = url.resolve(href)
+                    if (resolved != null && safe(resolved) && resolved.encodedPath.trimEnd('/') != url.encodedPath.trimEnd('/')) {
+                        val name = resolved.pathSegments.lastOrNull { it.isNotEmpty() }.orEmpty()
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (name.isNotBlank() && (directory || ext in setOf("vpx", "vpz", "vpxz"))) {
+                            entries.add(ExplorerCloudEntry(name, resolved.toString(), directory, etag, size))
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+            entries.distinctBy { it.url }.sortedWith(compareByDescending<ExplorerCloudEntry> { it.directory }.thenBy { it.name.lowercase() })
+        }
+    }
+
+    fun download(entry: ExplorerCloudEntry, dir: File): File {
+        require(!entry.directory && entry.name.isNotBlank() && entry.name != "." && entry.name != ".." &&
+            !entry.name.contains('/') && !entry.name.contains('\\')) { "Invalid table file" }
+        val output = File(dir, entry.name)
+        if (entry.size > 0 && entry.size > dir.usableSpace) throw IOException("Not enough space for table download")
+        val req = request(entry.url.toHttpUrl()).get().build()
+        http.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Table download failed (HTTP ${response.code})")
+            val body = response.body ?: throw IOException("Empty download")
+            body.byteStream().use { input -> output.outputStream().use { stream -> input.copyTo(stream) } }
+        }
+        if (entry.size >= 0 && output.length() != entry.size) throw IOException("Incomplete table download")
+        return output
+    }
+}
