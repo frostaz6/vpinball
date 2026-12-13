@@ -16,6 +16,8 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Credentials
+import okhttp3.FormBody
+import org.json.JSONObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -64,6 +66,53 @@ class ExplorerCloudStore(context: Context) {
     }.getOrNull()
 }
 
+// Server-issued per-app credentials via Nextcloud Login Flow v2.
+class ExplorerCloudLogin(server: String) {
+    private val base = server.trim().trimEnd('/').toHttpUrl()
+    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    init { require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null) { "Enter your HTTPS Nextcloud server address" } }
+    data class Session(val login: String, val endpoint: String, val token: String)
+    private fun trusted(value: String): HttpUrl {
+        val u = value.toHttpUrl()
+        require(u.isHttps && u.host == base.host && u.port == base.port && u.username.isEmpty() && u.password.isEmpty()) {
+            "Nextcloud returned a different server address. Check its reverse-proxy URL configuration."
+        }
+        return u
+    }
+    private fun post(url: HttpUrl, body: okhttp3.RequestBody) = Request.Builder().url(url)
+        .header("User-Agent", "VPX Explorer").header("Accept", "application/json").post(body).build()
+    fun start(): Session {
+        val endpoint = base.newBuilder().addPathSegments("index.php/login/v2").build()
+        return http.newCall(post(endpoint, "".toRequestBody())).execute().use { response ->
+            if (!response.isSuccessful) throw IOException(cloudHttpError(response.code, "Browser login"))
+            val json = JSONObject(response.body?.string() ?: throw IOException("Empty login response"))
+            val poll = json.getJSONObject("poll")
+            Session(trusted(json.getString("login")).toString(), trusted(poll.getString("endpoint")).toString(), poll.getString("token"))
+        }
+    }
+    fun poll(session: Session, folder: String): ExplorerCloudConfig? {
+        val request = post(trusted(session.endpoint), FormBody.Builder().add("token", session.token).build())
+        return http.newCall(request).execute().use { response ->
+            if (response.code == 404) return@use null
+            if (!response.isSuccessful) throw IOException(cloudHttpError(response.code, "Browser authorization"))
+            val json = JSONObject(response.body?.string() ?: throw IOException("Empty authorization response"))
+            ExplorerCloudConfig(trusted(json.getString("server")).toString().trimEnd('/'), json.getString("loginName"), json.getString("appPassword"), folder)
+        }
+    }
+}
+
+private fun cloudHttpError(code: Int, operation: String): String = when (code) {
+    401 -> "$operation: HTTP 401. Use a Nextcloud app password or Sign in with browser."
+    403 -> "$operation: HTTP 403. Access denied by Nextcloud or its reverse proxy."
+    404 -> "$operation: HTTP 404. Check the server and folder. Leave Folder empty to browse Files."
+    405 -> "$operation: HTTP 405. The server or reverse proxy does not allow this WebDAV method."
+    301, 302, 303, 307, 308 -> "$operation: HTTP $code redirect. Check the HTTPS server address and proxy settings."
+    429 -> "$operation: HTTP 429. Too many requests; try again later."
+    in 500..599 -> "$operation: HTTP $code. Nextcloud or its reverse proxy is unavailable."
+    else -> "$operation failed (HTTP $code)."
+}
+
 class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
@@ -87,12 +136,15 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
     private fun safe(url: HttpUrl): Boolean =
         url.isHttps && url.host == root.host && url.port == root.port &&
             url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null &&
-            url.encodedPath.startsWith(root.encodedPath)
+            url.pathSegments.dropLastWhile { it.isEmpty() }.let { candidate ->
+                val prefix = root.pathSegments.dropLastWhile { it.isEmpty() }
+                candidate.size >= prefix.size && candidate.take(prefix.size) == prefix
+            }
 
     private fun request(url: HttpUrl): Request.Builder {
         require(safe(url)) { "Folder is outside the selected Nextcloud library" }
         return Request.Builder().url(url).header("Authorization", Credentials.basic(config.username, config.password, Charsets.UTF_8))
-            .header("X-Requested-With", "XMLHttpRequest")
+            .header("X-Requested-With", "XMLHttpRequest").header("User-Agent", "VPX Explorer")
     }
 
     fun list(folder: String): List<ExplorerCloudEntry> {
@@ -100,7 +152,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
         val xml = """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/></d:prop></d:propfind>"""
         val req = request(url).header("Depth", "1").method("PROPFIND", xml.toRequestBody("application/xml".toMediaType())).build()
         return http.newCall(req).execute().use { response ->
-            if (response.code != 207) throw IOException("Nextcloud folder request failed (HTTP ${response.code})")
+            if (response.code != 207) throw IOException(cloudHttpError(response.code, "Folder request"))
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
@@ -124,7 +176,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
                 } else if (event == XmlPullParser.END_TAG && parser.namespace == "DAV:" && parser.name == "response") {
                     inResponse = false
                     val resolved = url.resolve(href)
-                    if (resolved != null && safe(resolved) && resolved.encodedPath.trimEnd('/') != url.encodedPath.trimEnd('/')) {
+                    if (resolved != null && safe(resolved) && resolved.pathSegments.dropLastWhile { it.isEmpty() } != url.pathSegments.dropLastWhile { it.isEmpty() }) {
                         val name = resolved.pathSegments.lastOrNull { it.isNotEmpty() }.orEmpty()
                         val ext = name.substringAfterLast('.', "").lowercase()
                         if (name.isNotBlank() && (directory || ext in setOf("vpx", "vpz", "vpxz"))) {
@@ -145,7 +197,7 @@ class ExplorerCloudClient(private val config: ExplorerCloudConfig) {
         if (entry.size > 0 && entry.size > dir.usableSpace) throw IOException("Not enough space for table download")
         val req = request(entry.url.toHttpUrl()).get().build()
         http.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Table download failed (HTTP ${response.code})")
+            if (!response.isSuccessful) throw IOException(cloudHttpError(response.code, "Table download"))
             val body = response.body ?: throw IOException("Empty download")
             body.byteStream().use { input -> output.outputStream().use { stream -> input.copyTo(stream) } }
         }
