@@ -94,9 +94,11 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("$projectDir/vpinball.jks")
-            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            storeType = "PKCS12"
+            // The signing script creates a hexadecimal password; trim any CLI-added line endings.
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim()
             keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.trim()
         }
     }
 

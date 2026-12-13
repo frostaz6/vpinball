@@ -28,7 +28,8 @@ fi
 chmod 600 "$key"
 keytool -list -keystore "$key" -storepass:file "$pass" -alias vpx-explorer
 base64 < "$key" | tr -d '\n' | gh secret set VPX_EXPLORER_KEYSTORE --repo "$repo"
-gh secret set VPX_EXPLORER_KEYSTORE_PASSWORD --repo "$repo" < "$pass"
+# keytool reads the password file's first line; send exactly the password, not the file's newline.
+tr -d '\r\n' < "$pass" | gh secret set VPX_EXPLORER_KEYSTORE_PASSWORD --repo "$repo"
 echo "Persistent signing key retained in $dir (back up both files securely)."
 echo "Repository secrets configured. Starting release workflow."
 gh workflow run vpinball.yml --repo "$repo" --ref mobile-table-explorer
