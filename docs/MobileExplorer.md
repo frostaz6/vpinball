@@ -5,3 +5,6 @@ The release application ID is org.vpinball.vpxexplorer. Android namespace remain
 ## Persistent signing
 On a trusted SSH host with JDK keytool, openssl, and authenticated GitHub CLI with repository Actions secrets permission, run bash tools/vpx-explorer-signing.sh. The script creates a PKCS12 key once, keeps the key/password in a private directory, configures GitHub encrypted repository secrets, and starts a build. Back up both files securely. Never regenerate the key or expose the password. Without the secrets, CI builds an isolated preview, not the upgradeable release.
 Version codes use the upstream revision count. Test import, camera, exit and return, Android back, orientation, and repeat opens on a real device.
+
+## Automatic Download discovery
+The default private library scans primary shared storage Download recursively on refresh/resume when the user grants Android All files access. Newly discovered .vpx, .vpz files/packs and .vpxz archives are imported once using the existing importer. Ordinary ZIP archives remain manual imports. Original Download files are not changed. Imports occupy additional storage; manually imported tables may be duplicates. Choosing an explicit SAF library disables this default scan. No storage permission is required for manual import.

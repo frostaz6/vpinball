@@ -3,6 +3,11 @@ package org.vpinball.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +39,7 @@ class TableManager(private val context: Context) {
     private var loadedTableWorkingDir: String = ""
     private var stagedFiles: Map<String, Pair<Long, Long>> = emptyMap()
     private val fileOps = TableFileOperations { tablesPath }
+    private val refreshMutex = Mutex()
 
     init {
         loadPaths()
@@ -41,9 +47,58 @@ class TableManager(private val context: Context) {
 
     suspend fun refresh(onProgress: ((Int, String) -> Unit)? = null) {
         withContext(Dispatchers.IO) {
-            loadPaths()
-            loadTables(onProgress)
+            refreshMutex.withLock {
+                loadPaths()
+                loadTables(onProgress)
+                discoverDownloads(onProgress)
+            }
         }
+    }
+
+    // Never make Download itself the writable VPX library. Import newly discovered tables
+    // into the private library and retain a persistent source-path ledger to avoid duplicates.
+    private suspend fun discoverDownloads(onProgress: ((Int, String) -> Unit)?) {
+        if (!Environment.isExternalStorageManager() || requiresStaging) return
+        val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).canonicalFile
+        if (!root.isDirectory) return
+        val ledger = context.getSharedPreferences("explorer_download_discovery", Context.MODE_PRIVATE)
+        val rootPath = root.canonicalPath + File.separator
+        val candidates = mutableListOf<File>()
+        root.walkTopDown()
+            .onEnter { dir ->
+                if (dir == root) true
+                else if (dir.name.startsWith(".") || !dir.canonicalPath.startsWith(rootPath) || dir.canonicalPath != dir.absolutePath) false
+                else if (isPackFolderName(dir.name)) {
+                    candidates.add(dir)
+                    false
+                } else true
+            }
+            .forEach { file ->
+                if (file.isFile && !file.name.startsWith(".") && file.extension.lowercase() in setOf("vpx", "vpz", "vpxz") &&
+                    file.canonicalPath.startsWith(rootPath) && file.canonicalPath == file.absolutePath) {
+                    candidates.add(file)
+                }
+            }
+        val sources = candidates.distinctBy { it.canonicalPath }.filter { !ledger.getBoolean(it.canonicalPath, false) }
+        if (sources.isEmpty()) return
+        for ((index, source) in sources.withIndex()) {
+            coroutineContext.ensureActive()
+            onProgress?.invoke(100 * index / sources.size, "Discovering Download tables: ${source.name}")
+            try {
+                val added = performImport(source.absolutePath)
+                if (added.isNotEmpty()) {
+                    _tables.value = _tables.value + added
+                    saveTables()
+                    // Commit only after the library import completes.
+                    ledger.edit().putBoolean(source.canonicalPath, true).commit()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                VPinballManager.log(VPinballLogLevel.WARN, "Download discovery skipped ${source.name}: ${e.message}")
+            }
+        }
+        onProgress?.invoke(100, "Download scan complete")
     }
 
     suspend fun reloadTableImage(staleTable: Table): Table? {

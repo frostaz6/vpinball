@@ -3,6 +3,9 @@ package org.vpinball.app.ui.screens.landing
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
+import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -86,6 +91,29 @@ fun LandingScreen(
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(Unit) { viewModel.initialize(vpinballModel) }
+    val downloadPrefs = remember { context.getSharedPreferences("explorer_download_discovery", android.content.Context.MODE_PRIVATE) }
+    var downloadAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+    var showDownloadPermission by remember {
+        mutableStateOf(!downloadAccess && !downloadPrefs.getBoolean("permission_explained", false))
+    }
+    val storageSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        downloadAccess = Environment.isExternalStorageManager()
+        if (downloadAccess) viewModel.refreshTables()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        downloadAccess = Environment.isExternalStorageManager()
+        if (downloadAccess) viewModel.refreshTables()
+    }
+    fun openDownloadPermission() {
+        showDownloadPermission = false
+        downloadPrefs.edit().putBoolean("permission_explained", true).apply()
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
+        try {
+            storageSettingsLauncher.launch(intent)
+        } catch (_: Exception) {
+            storageSettingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    }
 
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
 
@@ -354,6 +382,33 @@ fun LandingScreen(
             onExampleTable = { importBuiltInTable("exampleTable.vpz") },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+
+        if (!downloadAccess && !showDownloadPermission && !isFetchingTables && tables.isEmpty()) {
+            TextButton(
+                onClick = { showDownloadPermission = true },
+                modifier = Modifier.align(Alignment.Center).padding(top = 180.dp),
+            ) { Text("Scan Download folder") }
+        }
+
+        if (showDownloadPermission) {
+            AlertDialog(
+                title = { Text("Discover tables in Download") },
+                text = {
+                    Text("VPX Explorer can automatically find VPX, VPZ and VPXZ tables in Download and its subfolders. Android requires All files access for this scan. The app only imports matching table files and keeps the originals unchanged. You can also import individual files without granting access.")
+                },
+                onDismissRequest = {
+                    showDownloadPermission = false
+                    downloadPrefs.edit().putBoolean("permission_explained", true).apply()
+                },
+                confirmButton = { AlertButton(text = "Allow access") { openDownloadPermission() } },
+                dismissButton = {
+                    AlertButton(text = "Not now") {
+                        showDownloadPermission = false
+                        downloadPrefs.edit().putBoolean("permission_explained", true).apply()
+                    }
+                },
+            )
+        }
 
         if (showConfirmDialog) {
             ImportConfirmDialog(
