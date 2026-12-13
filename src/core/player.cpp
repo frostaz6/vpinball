@@ -429,9 +429,13 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
    m_gameSession.InitTableSession(*this, true, true);
    m_loadingUI.EndStartupLoadingScreen(*this);
 
+   // Explorer uses the regular table initialization but never opens the gameplay pause menu.
+   if (g_isAndroid && playMode == PlayMode::Play)
+      m_disablePauseMenu = true;
+
 #ifndef __EMSCRIPTEN__
    // First-run machine setup: after the loading screen, before any session-specific UI
-   if ((playMode == PlayMode::Play || playMode == PlayMode::Frontend) && VPX::InGameUI::StartupWizardModel::ShouldAutoOpen(g_settingsService.GetAppSettings())
+   if (!g_isAndroid && (playMode == PlayMode::Play || playMode == PlayMode::Frontend) && VPX::InGameUI::StartupWizardModel::ShouldAutoOpen(g_settingsService.GetAppSettings())
       && m_liveUI->m_inGameUI.UsesDesktopRenderer() && !IsVR())
       m_liveUI->OpenInGameUI("settings/startup_wizard"s);
 #endif
@@ -454,7 +458,7 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
    SubmitFrame();
    FinishFrame();
    LockRenderThread();
-   m_renderer->DisableStaticPrePass(false);
+   m_renderer->DisableStaticPrePass(m_liveUI->IsMobileExplorerOpened());
 
    // Show the window (before rendering static part to avoid delaying too long)
    if (!m_captureOptions.hideWindows)
@@ -479,10 +483,10 @@ Player::Player(PinTable *const table, const PlayMode playMode, LoadProgress &loa
    if (m_renderer->m_stereo3D != STEREO_OFF && m_renderer->m_stereo3D != STEREO_VR && !m_renderer->m_stereo3Denabled)
       m_liveUI->PushNotification("3D Stereo is enabled but currently toggled off"s, 4000);
    // Touch screens detected later get the hint on first use (see InputManager::OnTouchScreenUsed)
-   if (m_pininput.HasTouchInput())
+   if (!g_isAndroid && m_pininput.HasTouchInput())
       ShowTouchControlsHint();
 
-   SetPlayState(true);
+   SetPlayState(!(g_isAndroid && playMode == PlayMode::Play));
 }
 
 // First launches: present the touch controls by briefly showing their overlay (unless always shown)

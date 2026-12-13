@@ -114,16 +114,49 @@ jobs:
         run: |
           cmake -DPLATFORM=android -DARCH=arm64-v8a -DCMAKE_BUILD_TYPE=Release -B build/android-arm64-v8a
           cmake --build build/android-arm64-v8a -- -j$(nproc)
-      - name: Assemble installable APK
+      - name: Prepare persistent release signing
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.VPX_EXPLORER_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.VPX_EXPLORER_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$ANDROID_KEYSTORE_PASSWORD" ]]; then
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > apps/android/app/vpinball.jks
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Persistent signing key is not configured. Building a separate preview package only."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Assemble signed standalone APK
+        if: steps.signing.outputs.release == 'true'
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.VPX_EXPLORER_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: vpx-explorer
+          ANDROID_KEY_PASSWORD: ${{ secrets.VPX_EXPLORER_KEYSTORE_PASSWORD }}
+        run: ./gradlew assembleMobileRelease -PversionName="$VPX_VERSION" -Psha_short="$VPX_SHA"
+      - name: Assemble isolated preview APK
+        if: steps.signing.outputs.release != 'true'
         working-directory: apps/android
         run: ./gradlew assembleMobileDebug -PversionName="$VPX_VERSION" -Psha_short="$VPX_SHA"
       - name: Stage APK
+        env:
+          RELEASE: ${{ steps.signing.outputs.release }}
         run: |
           mkdir -p dist
-          cp apps/android/app/build/outputs/apk/mobile/debug/*.apk dist/VPX-Mobile-Explorer.apk
-          sha256sum dist/VPX-Mobile-Explorer.apk > dist/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+          if [[ "$RELEASE" == "true" ]]; then
+            cp apps/android/app/build/outputs/apk/mobile/release/*.apk dist/VPX-Explorer.apk
+          else
+            cp apps/android/app/build/outputs/apk/mobile/debug/*.apk dist/VPX-Explorer-preview.apk
+          fi
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Upload standalone APK
+        uses: actions/upload-artifact@v7
         with:
-          name: VPX-Mobile-Explorer
+          name: VPX-Explorer-${{ steps.signing.outputs.release == 'true' && 'release' || 'preview' }}
           path: dist/
           if-no-files-found: error
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f apps/android/app/vpinball.jks

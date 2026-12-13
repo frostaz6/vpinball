@@ -456,7 +456,7 @@ void LiveUI::HandleExplorerTouch(const SDL_Event &e)
    {
       const int action = e.type == SDL_EVENT_FINGER_UP && m_explorerFingers.size() == 1 && toolbar == it->toolbar ? toolbar : 0;
       m_explorerFingers.erase(it);
-      if (action == 1) CloseMobileExplorer();
+      if (action == 1) m_player->SetCloseState(Player::CS_STOP_PLAY);
       else if (action == 2) ResetMobileExplorer();
       return;
    }
@@ -514,7 +514,7 @@ void LiveUI::RenderMobileExplorer()
       const ImVec2 t = ImGui::CalcTextSize(s);
       draw->AddText(ImVec2(center - t.x * 0.5f, max(0.f, (h - t.y) * 0.5f)), IM_COL32_WHITE, s);
    };
-   label("Exit explorer", size.x * 0.25f);
+   label("Back to tables", size.x * 0.25f);
    label("Reset view", size.x * 0.75f);
 }
 
@@ -1203,6 +1203,13 @@ void LiveUI::RenderOverlayVR(const ModelViewProj &playfieldMVP)
 
 void LiveUI::BuildMainUI(const int width, const int height)
 {
+   // The Android Explorer application opens every selected table straight into its viewer.
+   if (g_isAndroid && !m_explorerAutoOpened && !m_player->m_isLoading && !m_player->m_isStartupLoading
+       && m_player->m_playMode == Player::PlayMode::Play && !m_player->IsVR())
+   {
+      OpenMobileExplorer();
+      m_explorerAutoOpened = m_mobileExplorer;
+   }
    if (m_mobileExplorer)
    {
       ImGui::PushFont(m_baseFont, m_baseFont->LegacySize);
@@ -1251,7 +1258,7 @@ void LiveUI::BuildOverlayUI()
 {
    ImGui::PushFont(m_baseFont, m_baseFont->LegacySize);
 
-   if (!m_player->IsPlaying() && !m_player->m_isLoading && !m_editorUI.IsOpened())
+   if (!m_mobileExplorer && !m_player->IsPlaying() && !m_player->m_isLoading && !m_editorUI.IsOpened())
    {
       ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 24 * m_uiScale, 4 * m_uiScale));
       ImGui::Begin("PauseOverlay", nullptr,
@@ -1548,6 +1555,8 @@ void LiveUI::UpdateTouchUI()
 
 void LiveUI::OpenInGameUI(const string& page)
 {
+   if (g_isAndroid && m_mobileExplorer)
+      return;
    HideUI();
    const bool frontendHome = page.empty() && m_player->m_playMode == Player::PlayMode::Frontend;
    m_inGameUI.Open(page.empty() ? (frontendHome ? "frontend/home"s : "homepage"s) : page);

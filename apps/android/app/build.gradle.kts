@@ -86,7 +86,7 @@ android {
         }
         create("mobile") {
             dimension = "platform"
-            applicationIdSuffix = ".explorer"
+            applicationId = "org.vpinball.vpxexplorer"
             buildConfigField("boolean", "IS_QUEST", "false")
         }
     }
@@ -101,6 +101,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

@@ -184,7 +184,7 @@ fun TablesList(
                 if (recent.isNotEmpty()) {
                     item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
                         MarqueeRow(
-                            title = "Recently Played",
+                            title = "Recently Viewed",
                             tables = recent,
                             cardWidth = cardWidth,
                             rowWidth = maxWidth,

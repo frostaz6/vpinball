@@ -1,6 +1,7 @@
-# Mobile Table Explorer (experimental)
-Open a table, tap the top-right menu region, then select Explore Table.
-One finger orbits, two fingers pan and pinch to zoom. Reset and Exit are in the top strip.
-Only the visible live scene is rendered; no table editing or saving. Android ARM64 mobile only.
-This branch uses application ID org.vpinball.vpinball_bgfx.explorer so official VPX remains installed. Import a copy of a table into the new app. The debug certificate is intended for initial testing; independently built APKs may use different signatures.
-Test camera orientation, pause and resume, two-finger transitions, table script and ROM behavior, and portrait/landscape on-device before considering stable.
+# VPX Explorer
+A standalone Android ARM64 viewer derived from VPX. Import a VPX/VPXZ table, or use the existing folder library, then tap the table. The native engine automatically enters the read-only touch viewer after initializing the table. There is no gameplay step or separate in-game menu. One finger orbits, two fingers pan and pinch to zoom. Back to tables closes the session; Reset view restores the initial camera.
+The app retains VPX's normal table initialization, so script/ROM-related initialization requirements may remain. It is not a geometry-only parser and does not edit tables.
+The release application ID is org.vpinball.vpxexplorer. Android namespace remains unchanged for JNI. The preview ID ends in .preview and is intentionally separate from the stable release to avoid signing conflicts.
+## Persistent signing
+On a trusted SSH host with JDK keytool, openssl, and authenticated GitHub CLI with repository Actions secrets permission, run bash tools/vpx-explorer-signing.sh. The script creates a PKCS12 key once, keeps the key/password in a private directory, configures GitHub encrypted repository secrets, and starts a build. Back up both files securely. Never regenerate the key or expose the password. Without the secrets, CI builds an isolated preview, not the upgradeable release.
+Version codes use the upstream revision count. Test import, camera, exit and return, Android back, orientation, and repeat opens on a real device.
