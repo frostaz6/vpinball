@@ -413,6 +413,8 @@ void LiveUI::OpenMobileExplorer()
    m_gameplayTouch = false;
    ResetMobileExplorer();
    m_mobileExplorer = true;
+   m_explorerLightLevel = 0;
+   m_renderer->SetExplorerLighting(0);
    m_renderer->DisableStaticPrePass(true);
    m_player->SetPlayState(false);
 }
@@ -424,6 +426,7 @@ void LiveUI::CloseMobileExplorer()
    m_mobileExplorer = false;
    m_explorerFingers.clear();
    m_renderer->GetPrimaryView()->ClearViewProj();
+   m_renderer->SetExplorerLighting(0);
    m_renderer->DisableStaticPrePass(false);
    m_renderer->InvalidateLayout();
    m_player->SetPlayState(true);
@@ -443,7 +446,7 @@ void LiveUI::HandleExplorerTouch(const SDL_Event &e)
    default: break;
    }
    auto it = std::find_if(m_explorerFingers.begin(), m_explorerFingers.end(), [&](const ExplorerFinger &finger) { return finger.device == f.touchID && finger.id == f.fingerID; });
-   const int toolbar = y < 0.10f ? (x < 0.5f ? 1 : 2) : 0;
+   const int toolbar = y < 0.10f ? (x < 1.f / 3.f ? 1 : x < 2.f / 3.f ? 2 : 3) : 0;
    if (e.type == SDL_EVENT_FINGER_DOWN)
    {
       if (it == m_explorerFingers.end())
@@ -457,7 +460,8 @@ void LiveUI::HandleExplorerTouch(const SDL_Event &e)
       const int action = e.type == SDL_EVENT_FINGER_UP && m_explorerFingers.size() == 1 && toolbar == it->toolbar ? toolbar : 0;
       m_explorerFingers.erase(it);
       if (action == 1) m_player->SetCloseState(Player::CS_STOP_PLAY);
-      else if (action == 2) ResetMobileExplorer();
+      else if (action == 2) m_explorerLightLevel = (m_explorerLightLevel + 1) % 3;
+      else if (action == 3) ResetMobileExplorer();
       return;
    }
    if (e.type != SDL_EVENT_FINGER_MOTION)
@@ -506,16 +510,27 @@ void LiveUI::RenderMobileExplorer()
    const Matrix3D YAxis = Matrix3D::MatrixScale(1.f, -1.f, 1.f);
    const Matrix3D proj = Matrix3D::MatrixPerspectiveFovRH(50.f, size.x / size.y, clamp(m_explorerDistance * 0.01f, 1.f, 100.f), 50000.f);
    m_renderer->GetPrimaryView()->SetViewProj(RH2LH * ExplorerView() * YAxis, YAxis * proj);
+   // Apply shader changes on the render/UI path rather than from touch input.
+   m_renderer->SetExplorerLighting(m_explorerLightLevel);
    auto *draw = ImGui::GetForegroundDrawList();
    const float h = size.y * 0.10f;
+   const float w = size.x / 3.f;
    draw->AddRectFilled(ImVec2(0.f, 0.f), ImVec2(size.x, h), IM_COL32(18, 22, 28, 225));
-   draw->AddLine(ImVec2(size.x * 0.5f, 0.f), ImVec2(size.x * 0.5f, h), IM_COL32(255, 255, 255, 80));
-   const auto label = [&](const char *s, float center) {
+   if (m_explorerLightLevel != 0)
+      draw->AddRectFilled(ImVec2(w + 3.f, 3.f), ImVec2(2.f * w - 3.f, h - 3.f), IM_COL32(92, 83, 23, 210), 6.f);
+   for (int i = 1; i < 3; ++i)
+      draw->AddLine(ImVec2(w * i, 0.f), ImVec2(w * i, h), IM_COL32(255, 255, 255, 65));
+   const auto label = [&](const char *s, float center, ImU32 color) {
       const ImVec2 t = ImGui::CalcTextSize(s);
-      draw->AddText(ImVec2(center - t.x * 0.5f, max(0.f, (h - t.y) * 0.5f)), IM_COL32_WHITE, s);
+      const float scale = min(1.f, min((w - 8.f) / max(1.f, t.x), (h - 8.f) / max(1.f, t.y)));
+      if (scale > 0.f)
+         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * scale,
+            ImVec2(center - t.x * scale * 0.5f, max(0.f, (h - t.y * scale) * 0.5f)), color, s);
    };
-   label("Back to tables", size.x * 0.25f);
-   label("Reset view", size.x * 0.75f);
+   const char *lightLabel = m_explorerLightLevel == 0 ? "Light: Off" : m_explorerLightLevel == 1 ? "Light: Soft" : "Light: Bright";
+   label("Back to tables", w * 0.5f, IM_COL32_WHITE);
+   label(lightLabel, w * 1.5f, m_explorerLightLevel == 0 ? IM_COL32_WHITE : IM_COL32(245, 225, 65, 255));
+   label("Reset view", w * 2.5f, IM_COL32_WHITE);
 }
 
 void LiveUI::HandleTrackpadFingers(const SDL_TouchFingerEvent &e)

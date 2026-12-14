@@ -874,8 +874,12 @@ void Renderer::SetupShaders()
       return;
    m_shaderDirty = false;
 
+   // VPX's existing two overhead scene lights plus environment illumination.
+   // Add neutral inspection fill even if a table's original lights are entirely dark.
+   const float inspectionFill = m_explorerLighting == 1 ? 0.5f : m_explorerLighting == 2 ? 1.5f : 0.f;
+   const float environmentEmission = m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale();
    const vec4 envEmissionScale_TexWidth(
-      m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale(), static_cast<float>(m_envSampler->GetHeight()) /*+m_envSampler.m_width)*0.5f*/, 0.f, 0.f); //!! dto.
+      environmentEmission + 10.f * inspectionFill, static_cast<float>(m_envSampler->GetHeight()) /*+m_envSampler.m_width)*0.5f*/, 0.f, 0.f); //!! dto.
 
    UpdateBasicShaderMatrix();
    m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_env, m_envSampler);
@@ -901,6 +905,16 @@ void Renderer::SetupShaders()
    emission.x *= m_table->m_lightEmissionScale * m_sceneLighting.GetGlobalEmissionScale();
    emission.y *= m_table->m_lightEmissionScale * m_sceneLighting.GetGlobalEmissionScale();
    emission.z *= m_table->m_lightEmissionScale * m_sceneLighting.GetGlobalEmissionScale();
+
+   // The default VPX overhead light emission is 1,000,000. Add a white
+   // contribution in those same renderer units without altering table data.
+   if (inspectionFill > 0.f)
+   {
+      const float fillEmission = 1000000.f * inspectionFill;
+      emission.x += fillEmission;
+      emission.y += fillEmission;
+      emission.z += fillEmission;
+   }
 
 #if defined(ENABLE_OPENGL) || defined(ENABLE_BGFX)
    float lightPos[MAX_LIGHT_SOURCES][4] = {};

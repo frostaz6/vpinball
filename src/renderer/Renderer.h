@@ -138,6 +138,15 @@ public:
    // Maps a point in desktop backdrop coordinates (0..EDITOR_BG_WIDTH, 0..EDITOR_BG_HEIGHT) to clip space, going through the editor's orthographic camera when editing the backdrop in the live editor, or to the full render target otherwise
    Vertex2D BackdropToClip(const Vertex2D& pos) const { return m_activeView->BackdropToClip(pos); }
 
+   // Runtime-only inspection lighting. Do not change the table or its saved settings.
+   void SetExplorerLighting(int level)
+   {
+      if (m_explorerLighting == level)
+         return;
+      m_explorerLighting = level;
+      MarkShaderDirty();
+   }
+
    void MarkShaderDirty()
    {
       m_shaderDirty = true;
@@ -475,6 +484,7 @@ private:
    VPXRenderContext2D m_ancillaryRenderContext;
 
    bool m_shaderDirty = true;
+   int m_explorerLighting = 0; // Original, soft fill, bright fill
    void SetupShaders();
 
    // Views rendered each frame into the single RenderFrame: the primary view (playfield window or

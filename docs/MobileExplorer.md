@@ -14,3 +14,6 @@ Choose Nextcloud in the library toolbar. Enter the HTTPS server base URL, userna
 
 ## First release UI polish
 The landing toolbar now has a centered VPX Explorer title and source indicator, a single non-overlapping options menu for library source, refresh, grid and sort, and a responsive Nextcloud panel with icons, breadcrumbs, search, file sizes, progress and persistent last-folder navigation. The existing package ID, versioning and signing key are unchanged. Test compact and unfolded displays, login, folder restoration, downloads and native camera controls before declaring the release stable.
+
+## Inspection lighting
+The center toolbar button cycles Light: Off (original table lighting), Soft (50% of VPX default overhead emission added, plus environment fill), and Bright (150% added). It changes the scene shader at runtime, never the saved table, and resets to original when opening a new table. Camera reset does not alter lighting. Verify brightness and highlights on actual tables before release.

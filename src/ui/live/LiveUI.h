@@ -212,6 +212,7 @@ private:
    // Read-only touch camera, independent of the desktop editor.
    bool m_mobileExplorer = false;
    bool m_explorerAutoOpened = false;
+   int m_explorerLightLevel = 0; // Original / soft / bright
    struct ExplorerFinger { SDL_TouchID device; SDL_FingerID id; float x, y; int toolbar; };
    vector<ExplorerFinger> m_explorerFingers;
    float m_explorerYaw = 0.f, m_explorerTilt = 0.25f, m_explorerDistance = 1.f;
