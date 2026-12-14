@@ -358,11 +358,13 @@ fun LandingScreen(
                             .frostedEdge(hazeState, frostAlpha, solidFraction = (statusBarPadding + TopBarHeight + 4.dp) / frostHeight)
                 )
 
-                LandingTopBar(hazeState = hazeState, onSettings = { showSettingsDialog = true }) {
-                    TextButton(onClick = { showDownloadPermission = false; showCloud = true }) {
-                        Text(if (cloudEnabled) "Nextcloud ✓" else "Nextcloud")
-                    }
-                    CircleIconButton(hazeState = hazeState, iconRes = R.drawable.img_sf_ellipsis, contentDescription = "View Options") {
+                LandingTopBar(
+                    hazeState = hazeState,
+                    sourceLabel = if (cloudEnabled) "Nextcloud" else "Downloads",
+                    onSettings = { showSettingsDialog = true },
+                    onSource = { showDownloadPermission = false; showCloud = true },
+                ) {
+                    CircleIconButton(hazeState = hazeState, iconRes = R.drawable.img_sf_ellipsis, contentDescription = "Library and view options") {
                         showTableListModeMenu = true
                     }
 
@@ -370,6 +372,15 @@ fun LandingScreen(
                         expanded = showTableListModeMenu,
                         onDismissRequest = { showTableListModeMenu = false },
                         viewModel = viewModel,
+                        cloudEnabled = cloudEnabled,
+                        onNextcloud = { showDownloadPermission = false; showCloud = true },
+                        onDownloads = {
+                            cloudStore.disable()
+                            cloudEnabled = false
+                            showCloud = false
+                            if (!downloadAccess) showDownloadPermission = true else viewModel.refreshTables()
+                        },
+                        onRefresh = { if (cloudEnabled) showCloud = true else viewModel.refreshTables() },
                     )
                 }
             }

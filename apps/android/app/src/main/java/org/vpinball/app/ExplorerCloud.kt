@@ -45,6 +45,12 @@ class ExplorerCloudStore(context: Context) {
     fun disable() { prefs.edit().putBoolean("enabled", false).apply() }
     fun forget() { prefs.edit().clear().apply() }
 
+    fun rememberFolder(root: String, folder: String) {
+        prefs.edit().putString("browse_root", root).putString("browse_folder", folder).apply()
+    }
+    fun lastFolder(root: String): String? =
+        if (prefs.getString("browse_root", null) == root) prefs.getString("browse_folder", null) else null
+
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return it }

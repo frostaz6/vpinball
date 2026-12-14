@@ -1,7 +1,8 @@
 package org.vpinball.app.ui.screens.landing
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import org.vpinball.app.R
@@ -51,19 +54,48 @@ val TopBarHeight = 56.dp
 val BottomBarPadding = 16.dp
 
 @Composable
-fun LandingTopBar(hazeState: HazeState, onSettings: () -> Unit, modifier: Modifier = Modifier, viewOptions: @Composable () -> Unit) {
-    Box(modifier = modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = BottomBarPadding).height(TopBarHeight)) {
-        Image(
-            painter = painterResource(id = R.drawable.img_vpinball_logo),
-            contentDescription = null,
-            modifier = Modifier.align(Alignment.Center).height(36.dp),
-        )
-
-        Box(modifier = Modifier.align(Alignment.CenterStart)) {
-            CircleIconButton(hazeState = hazeState, iconRes = R.drawable.img_sf_gearshape, contentDescription = "Settings", onClick = onSettings)
+fun LandingTopBar(
+    hazeState: HazeState,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    sourceLabel: String = "Downloads",
+    onSource: () -> Unit = {},
+    viewOptions: @Composable () -> Unit,
+) {
+    // The center is a weighted slot, so no controls can overlap at compact widths.
+    Row(
+        modifier = modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = BottomBarPadding).height(TopBarHeight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleIconButton(hazeState = hazeState, iconRes = R.drawable.img_sf_gearshape, contentDescription = "Settings", onClick = onSettings)
+        Column(
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "VPX Explorer",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.clickable(onClick = onSource).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(if (sourceLabel == "Nextcloud") R.drawable.ic_explorer_cloud else R.drawable.ic_explorer_folder),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(sourceLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                Spacer(Modifier.width(4.dp))
+                Icon(painterResource(R.drawable.img_sf_chevron_right), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(10.dp))
+            }
         }
-
-        Box(modifier = Modifier.align(Alignment.CenterEnd)) { viewOptions() }
+        Box { viewOptions() }
     }
 }
 

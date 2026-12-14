@@ -12,7 +12,15 @@ import org.vpinball.app.ui.screens.common.AppMenuHeader
 import org.vpinball.app.ui.screens.common.AppMenuItem
 
 @Composable
-fun TableListModeDropdownMenu(expanded: Boolean, onDismissRequest: () -> Unit, viewModel: LandingScreenViewModel) {
+fun TableListModeDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    viewModel: LandingScreenViewModel,
+    cloudEnabled: Boolean = false,
+    onNextcloud: () -> Unit = {},
+    onDownloads: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+) {
     val tableGridSize = viewModel.tableGridSize.collectAsState().value
     val tableListSortOrder = viewModel.tableListSortOrder.collectAsState().value
 
@@ -22,6 +30,13 @@ fun TableListModeDropdownMenu(expanded: Boolean, onDismissRequest: () -> Unit, v
     }
 
     AppDropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) {
+        AppMenuHeader("Library Source")
+        AppMenuItem(label = "Nextcloud", iconRes = R.drawable.ic_explorer_cloud, selected = cloudEnabled) { choose(onNextcloud) }
+        AppMenuDivider()
+        AppMenuItem(label = "Downloads", iconRes = R.drawable.ic_explorer_folder, selected = !cloudEnabled) { choose(onDownloads) }
+        AppMenuDivider()
+        AppMenuItem(label = "Refresh library", iconRes = R.drawable.ic_explorer_refresh) { choose(onRefresh) }
+        AppMenuGroupGap()
         AppMenuHeader("Grid Size")
         AppMenuItem(label = "Small", iconRes = R.drawable.img_sf_square_grid_4x3_fill, selected = tableGridSize == TableGridSize.SMALL) {
             choose { viewModel.setTableGridSize(TableGridSize.SMALL) }
